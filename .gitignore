@@ -1,0 +1,20 @@
+.DS_Store
+__pycache__/
+*.pyc
+
+# Packet captures can contain network identifiers and are bulky. Keep them local
+# unless a specific sanitized capture is intentionally added.
+captures/*
+!captures/README.md
+
+# Extracted vendor bundles and downloaded firmware/app artifacts are research
+# inputs, not redistributable source.
+analysis/
+downloads/
+discovery/raw/
+
+# Generated app/module artifacts.
+node_modules/
+dist/
+pkg/
+*.tgz

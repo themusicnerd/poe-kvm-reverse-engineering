@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>POE KVM Control</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #f4f6f8;
+      color: #17202a;
+    }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+    }
+    main {
+      width: min(760px, calc(100vw - 32px));
+      display: grid;
+      gap: 18px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: 0;
+    }
+    label {
+      display: grid;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 42px;
+      padding: 9px 11px;
+      border: 1px solid #aab4be;
+      border-radius: 6px;
+      font: inherit;
+      background: #fff;
+      color: #17202a;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .inline {
+      display: grid;
+      grid-template-columns: 1fr 140px;
+      gap: 12px;
+      align-items: end;
+    }
+    button {
+      min-height: 76px;
+      border: 0;
+      border-radius: 8px;
+      font: inherit;
+      font-size: 22px;
+      font-weight: 700;
+      color: #fff;
+      background: #176b87;
+      cursor: pointer;
+    }
+    #setCustom {
+      min-height: 42px;
+      font-size: 16px;
+    }
+    button.secondary {
+      background: #6c3f8f;
+    }
+    button:disabled {
+      cursor: wait;
+      opacity: .62;
+    }
+    pre {
+      box-sizing: border-box;
+      min-height: 118px;
+      margin: 0;
+      padding: 12px;
+      overflow: auto;
+      border: 1px solid #d7dde3;
+      border-radius: 6px;
+      background: #fff;
+      color: #17202a;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        background: #101418;
+        color: #ecf1f5;
+      }
+      input, pre {
+        background: #171d23;
+        color: #ecf1f5;
+        border-color: #3b4652;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>POE KVM Control</h1>
+    <label>
+      Receiver IP
+      <input id="host" value="192.168.96.101" inputmode="numeric" autocomplete="off">
+    </label>
+    <div class="grid">
+      <button data-channel="21">TX 21</button>
+      <button class="secondary" data-channel="22">TX 22</button>
+    </div>
+    <div class="inline">
+      <label>
+        Channel ID
+        <input id="channel" value="22" inputmode="numeric" min="0" max="99" autocomplete="off">
+      </label>
+      <button id="setCustom">Set</button>
+    </div>
+    <button id="refresh">Refresh</button>
+    <pre id="log">Ready.</pre>
+  </main>
+
+  <script>
+    const host = document.getElementById("host");
+    const log = document.getElementById("log");
+    const channelInput = document.getElementById("channel");
+    const buttons = Array.from(document.querySelectorAll("button"));
+    const knownTx = {
+      21: { ip: "192.168.96.113", name: "ET01_BF00DB2C" },
+      22: { ip: "192.168.96.169", name: "ET01_28D83585" }
+    };
+
+    async function cms(method, params = {}) {
+      const body = new FormData();
+      body.set("data", JSON.stringify({ jsonrpc: "2.0", method, params, id: Date.now() }));
+      const response = await fetch(`http://${host.value.trim()}/cgi-bin/proav.cgi`, {
+        method: "POST",
+        body
+      });
+      const text = await response.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new Error(text || `HTTP ${response.status}`);
+      }
+    }
+
+    async function run(label, fn) {
+      buttons.forEach((button) => button.disabled = true);
+      log.textContent = `${label}...`;
+      try {
+        const result = await fn();
+        log.textContent = JSON.stringify(result, null, 2);
+      } catch (error) {
+        log.textContent = String(error.message || error);
+      } finally {
+        buttons.forEach((button) => button.disabled = false);
+      }
+    }
+
+    function detailsFromInfo(response) {
+      const result = response.result || {};
+      const channel = Number(result.channel_id);
+      const suffix = 100 + channel;
+      return {
+        device: result.dev_name,
+        model: result.product_name,
+        channel_id: result.channel_id,
+        active_tx_guess: knownTx[channel] || null,
+        multicast: Number.isFinite(channel) ? {
+          stream: `224.0.200.${suffix}:${12425 + channel}`,
+          conference_control: `224.0.201.${suffix}`,
+          kvm_control: `224.0.202.${suffix}:${12425 + channel + 512}`
+        } : null,
+        resolution: result.resolution,
+        hdmi: result.hdmi,
+        hdmi_video: result.hdmi_video,
+        raw: response
+      };
+    }
+
+    document.querySelectorAll("[data-channel]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const channel = Number(button.dataset.channel);
+        channelInput.value = String(channel);
+        run(`Switching to ${channel}`, () => cms("set_channel_id", { pswd: "", channel_id: channel }));
+      });
+    });
+
+    document.getElementById("setCustom").addEventListener("click", () => {
+      const channel = Number(channelInput.value);
+      if (!Number.isInteger(channel) || channel < 0 || channel > 99) {
+        log.textContent = "Channel must be 00-99.";
+        return;
+      }
+      run(`Switching to ${channel}`, () => cms("set_channel_id", { pswd: "", channel_id: channel }));
+    });
+
+    document.getElementById("refresh").addEventListener("click", () => {
+      run("Refreshing", async () => detailsFromInfo(await cms("get_device_info_proav")));
+    });
+  </script>
+</body>
+</html>
